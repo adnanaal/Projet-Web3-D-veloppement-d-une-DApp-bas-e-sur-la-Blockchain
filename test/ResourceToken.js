@@ -293,6 +293,69 @@ it("should enforce the Uncommon supply limit", async function () {
     // Supply must remain unchanged
     expect(await resourceToken.raritySupply(1)).to.equal(100);
 });
+it("should free Uncommon supply capacity when resources are burned", async function () {
+    const signers = await ethers.getSigners();
+
+    // Create 100 Uncommon resources using 100 different wallets
+    for (let i = 1; i <= 100; i++) {
+        const user = signers[i];
+
+        // Each user mints 3 Common resources
+        await resourceToken.connect(user).mintCommon();
+        await resourceToken.connect(user).mintCommon();
+        await resourceToken.connect(user).mintCommon();
+
+        // Fuse the 3 Common resources into 1 Uncommon
+        const firstTokenId = (i - 1) * 4 + 1;
+
+        await resourceToken.connect(user).fuse(
+            firstTokenId,
+            firstTokenId + 1,
+            firstTokenId + 2
+        );
+    }
+
+    // Confirm that the Uncommon supply has reached its limit
+    expect(await resourceToken.raritySupply(1)).to.equal(100);
+
+    // Transfer 3 Uncommon resources to the contract deployer
+    await resourceToken.connect(signers[1]).transferFrom(
+        signers[1].address,
+        owner.address,
+        4
+    );
+
+    await resourceToken.connect(signers[2]).transferFrom(
+        signers[2].address,
+        owner.address,
+        8
+    );
+
+    await resourceToken.connect(signers[3]).transferFrom(
+        signers[3].address,
+        owner.address,
+        12
+    );
+
+    // Fuse the 3 Uncommon resources into 1 Rare resource
+    // This burns the 3 Uncommon resources
+    await resourceToken.connect(owner).fuse(4, 8, 12);
+
+    // Uncommon supply should decrease from 100 to 97
+    expect(await resourceToken.raritySupply(1)).to.equal(97);
+
+    // A new user creates another Uncommon resource
+    const newUser = signers[101];
+
+    await resourceToken.connect(newUser).mintCommon();
+    await resourceToken.connect(newUser).mintCommon();
+    await resourceToken.connect(newUser).mintCommon();
+
+   await resourceToken.connect(newUser).fuse(402, 403, 404);
+
+    // The freed supply capacity can now be used
+    expect(await resourceToken.raritySupply(1)).to.equal(98);
+});
 it("should reject fusion when the same token is used more than once", async function () {
     await resourceToken.connect(user1).mintCommon();
 
@@ -317,6 +380,31 @@ it("should allow two users to exchange resources", async function () {
 
     expect(await resourceToken.unlockTime(1)).to.be.greaterThan(0);
     expect(await resourceToken.unlockTime(2)).to.be.greaterThan(0);
+});
+it("should allow two users with 4 resources each to exchange", async function () {
+    // User1 mints 4 resources
+    for (let i = 0; i < 4; i++) {
+        await resourceToken.connect(user1).mintCommon();
+    }
+
+    // User2 mints 4 resources
+    for (let i = 0; i < 4; i++) {
+        await resourceToken.connect(user2).mintCommon();
+    }
+
+    // User2 authorizes User1 to exchange token 5
+    await resourceToken.connect(user2).approve(user1.address, 5);
+
+    // User1 exchanges token 1 for token 5
+    await resourceToken.connect(user1).exchange(1, 5);
+
+    // Verify ownership has changed
+    expect(await resourceToken.ownerOf(1)).to.equal(user2.address);
+    expect(await resourceToken.ownerOf(5)).to.equal(user1.address);
+
+    // Both users must still own exactly 4 resources
+    expect(await resourceToken.resourceCount(user1.address)).to.equal(4);
+    expect(await resourceToken.resourceCount(user2.address)).to.equal(4);
 });
 it("should reject an exchange without the other user's authorization", async function () {
     await resourceToken.connect(user1).mintCommon();
@@ -352,6 +440,63 @@ it("should enforce the 5-minute transaction cooldown", async function () {
     // Token 2 must still belong to User 1
     expect(await resourceToken.ownerOf(2)).to.equal(user1.address);
 });
+it("should prevent an exchange when one user is still on cooldown", async function () {
+    // User1 creates two resources
+    await resourceToken.connect(user1).mintCommon();
+    await resourceToken.connect(user1).mintCommon();
+
+    // User2 creates one resource
+    await resourceToken.connect(user2).mintCommon();
+
+    // User1 makes a transfer, starting their cooldown
+    await resourceToken.connect(user1).transferFrom(
+        user1.address,
+        owner.address,
+        2
+    );
+
+    // User2 authorizes User1 to exchange token 3
+    await resourceToken.connect(user2).approve(user1.address, 3);
+
+    // Exchange must fail because User1 is still on cooldown
+    await expect(
+        resourceToken.connect(user1).exchange(1, 3)
+    ).to.be.revertedWith("Transaction cooldown active");
+
+    // Neither resource should have changed ownership
+    expect(await resourceToken.ownerOf(1)).to.equal(user1.address);
+    expect(await resourceToken.ownerOf(3)).to.equal(user2.address);
+});
+it("should prevent an exchange when the requested resource is still locked", async function () {
+    // User1 creates two resources
+    await resourceToken.connect(user1).mintCommon();
+    await resourceToken.connect(user1).mintCommon();
+
+    // User1 transfers token 1 to User2
+    await resourceToken.connect(user1).transferFrom(
+        user1.address,
+        user2.address,
+        1
+    );
+
+    // Wait 5 minutes to clear User1's transaction cooldown
+    // The 10-minute acquisition lock on token 1 remains active
+    await ethers.provider.send("evm_increaseTime", [300]);
+    await ethers.provider.send("evm_mine", []);
+
+    // User2 authorizes User1 to exchange token 1
+    await resourceToken.connect(user2).approve(user1.address, 1);
+
+    // User1 offers token 2 and requests token 1
+    await expect(
+        resourceToken.connect(user1).exchange(2, 1)
+    ).to.be.revertedWith("Resource is locked");
+
+    // Both resources must retain their original ownership
+    expect(await resourceToken.ownerOf(1)).to.equal(user2.address);
+    expect(await resourceToken.ownerOf(2)).to.equal(user1.address);
+});
+
 it("should enforce the 10-minute acquisition lock", async function () {
     await resourceToken.connect(user1).mintCommon();
 
