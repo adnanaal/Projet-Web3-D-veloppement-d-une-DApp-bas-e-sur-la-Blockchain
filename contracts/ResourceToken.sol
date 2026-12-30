@@ -3,8 +3,9 @@
 pragma solidity ^0.8.24;
 
 import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
-contract ResourceToken is ERC721 {
+contract ResourceToken is ERC721, Ownable {
 
     enum Rarity {
         Common,
@@ -44,7 +45,35 @@ contract ResourceToken is ERC721 {
 
     bool private isExchange;
 
-    constructor() ERC721("ResourceToken", "RSC") {}
+    // Catalogue set by the admin, copied into each new resource
+    struct Template {
+        string name;
+        string resourceType;
+        string metadataHash;
+    }
+
+    mapping(Rarity => Template) public templates;
+
+    constructor() ERC721("ResourceToken", "RSC") Ownable(msg.sender) {}
+
+    // Only affects resources created afterwards
+    function setTemplate(
+        Rarity rarity,
+        string calldata name,
+        string calldata resourceType,
+        string calldata metadataHash
+    ) external onlyOwner {
+        require(bytes(metadataHash).length > 0, "Empty metadata hash");
+        templates[rarity] = Template(name, resourceType, metadataHash);
+    }
+
+    function rarityValue(Rarity rarity) public pure returns (uint256) {
+        if (rarity == Rarity.Common) return 10;
+        if (rarity == Rarity.Uncommon) return 35;
+        if (rarity == Rarity.Rare) return 120;
+        if (rarity == Rarity.Epic) return 400;
+        return 1500;
+    }
 
     function maxSupply(Rarity rarity) public pure returns (uint256) {
         if (rarity == Rarity.Common) return 0;
@@ -69,22 +98,6 @@ function tokenURI(uint256 tokenId) public view override returns (string memory) 
     }
 
     return string.concat("ipfs://", metadataHash);
-}
-function updateResourceMetadata(
-    uint256 tokenId,
-    string memory name,
-    string memory resourceType,
-    uint256 value,
-    string memory metadataHash
-) external {
-    require(ownerOf(tokenId) == msg.sender, "Not the owner");
-
-    Resource storage resource = resources[tokenId];
-
-    resource.name = name;
-    resource.resourceType = resourceType;
-    resource.value = value;
-    resource.metadataHash = metadataHash;
 }
 
     function mintCommon() external {
@@ -212,15 +225,18 @@ function updateResourceMetadata(
             "Maximum supply reached"
         );
 
+        Template storage template = templates[rarity];
+        require(bytes(template.metadataHash).length > 0, "Template not set");
+
         uint256 tokenId = nextTokenId;
         nextTokenId++;
 
    resources[tokenId] = Resource({
     rarity: rarity,
-    name: "",
-    resourceType: "",
-    value: 0,
-    metadataHash: "",
+    name: template.name,
+    resourceType: template.resourceType,
+    value: rarityValue(rarity),
+    metadataHash: template.metadataHash,
     previousOwners: new address[](0),
     createdAt: block.timestamp,
     lastTransferAt: 0

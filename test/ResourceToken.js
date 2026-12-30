@@ -14,6 +14,10 @@ let user2;
         const ResourceToken = await ethers.getContractFactory("ResourceToken");
         resourceToken = await ResourceToken.deploy();
         await resourceToken.waitForDeployment();
+
+        for (let rarity = 0; rarity < 5; rarity++) {
+            await resourceToken.setTemplate(rarity, `Animal ${rarity}`, "Animal", `QmHash${rarity}`);
+        }
     });
 
     it("should mint a Common token to the caller", async function () {
@@ -608,43 +612,47 @@ it("should revert the entire exchange if the second transfer fails", async funct
 });
 describe("Resource metadata", function () {
 
-    it("should allow the owner to update resource metadata", async function () {
-
-        await resourceToken.mintCommon();
-
-        await resourceToken.updateResourceMetadata(
-            1,
-            "Iron",
-            "Metal",
-            100,
-            "QmExampleHash"
-        );
-
+    it("should copy the template and fixed value at mint", async function () {
+        await resourceToken.connect(user1).mintCommon();
         const resource = await resourceToken.getResource(1);
 
-        expect(resource.name).to.equal("Iron");
-        expect(resource.resourceType).to.equal("Metal");
-        expect(resource.value).to.equal(100);
-        expect(resource.metadataHash).to.equal("QmExampleHash");
+        expect(resource.name).to.equal("Animal 0");
+        expect(resource.resourceType).to.equal("Animal");
+        expect(resource.metadataHash).to.equal("QmHash0");
+        expect(resource.value).to.equal(10);
     });
-it("should prevent non-owners from updating metadata", async function () {
-    await resourceToken.connect(user1).mintCommon();
+    it("should give a fused resource the next level metadata and value", async function () {
+        for (let i = 0; i < 3; i++) await resourceToken.connect(user1).mintCommon();
+        await resourceToken.connect(user1).fuse(1, 2, 3);
+        const resource = await resourceToken.getResource(4);
 
-    await expect(
-        resourceToken.connect(user2).updateResourceMetadata(
-            1,
-            "Gold",
-            "Metal",
-            500,
-            "QmUnauthorizedHash"
-        )
-    ).to.be.revertedWith("Not the owner");
+        expect(resource.metadataHash).to.equal("QmHash1");
+        expect(resource.value).to.equal(35);
+    });
+    it("should define a fixed value for each rarity", async function () {
+        for (const [rarity, value] of [10, 35, 120, 400, 1500].entries()) {
+            expect(await resourceToken.rarityValue(rarity)).to.equal(value);
+        }
+    });
+    it("should only let the admin set templates", async function () {
+        await expect(
+            resourceToken.connect(user1).setTemplate(0, "x", "y", "QmFake")
+        ).to.be.revertedWithCustomError(resourceToken, "OwnableUnauthorizedAccount");
+    });
+    it("should reject an empty hash", async function () {
+        await expect(resourceToken.setTemplate(0, "x", "y", "")).to.be.revertedWith("Empty metadata hash");
+    });
+    it("should not change existing resources when a template changes", async function () {
+        await resourceToken.connect(user1).mintCommon();
+        await resourceToken.setTemplate(0, "New", "Animal", "QmNew");
 
-    const resource = await resourceToken.getResource(1);
+        expect((await resourceToken.getResource(1)).metadataHash).to.equal("QmHash0");
+    });
+    it("should reject minting before the template is set", async function () {
+        const empty = await (await ethers.getContractFactory("ResourceToken")).deploy();
+        await expect(empty.mintCommon()).to.be.revertedWith("Template not set");
+    });
 
-    expect(resource.name).to.equal("");
-    expect(resource.metadataHash).to.equal("");
-});
 it("should record previous owners and the last transfer date", async function () {
     await resourceToken.connect(user1).mintCommon();
 
@@ -661,35 +669,9 @@ it("should record previous owners and the last transfer date", async function ()
    expect(await resourceToken.ownerOf(1)).to.equal(user2.address);
 });
 it("should return the IPFS URI for resource metadata", async function () {
-    
     await resourceToken.connect(user1).mintCommon();
 
- 
-    await resourceToken.connect(user1).updateResourceMetadata(
-        1,
-        "Iron",
-        "Metal",
-        100,
-        "QmExampleHash"
-    );
-
-  
-    const resource = await resourceToken.getResource(1);
-
-    console.log("Stored metadata hash:", resource.metadataHash);
-
-    const uri = await resourceToken.tokenURI(1);
-
-    console.log("Generated token URI:", uri);
-
-    
-    expect(uri).to.equal("ipfs://QmExampleHash");
-});
-
-it("should return an empty URI when metadata has not been set", async function () {
-    await resourceToken.connect(user1).mintCommon();
-
-    expect(await resourceToken.tokenURI(1)).to.equal("");
+    expect(await resourceToken.tokenURI(1)).to.equal("ipfs://QmHash0");
 });
 
 }); 
