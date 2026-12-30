@@ -368,9 +368,8 @@ it("should allow two users to exchange resources", async function () {
     await resourceToken.connect(user2).mintCommon();
 
     // User 2 authorizes User 1 to exchange token 2
-    await resourceToken.connect(user2).approve(user1.address, 2);
-
-    await resourceToken.connect(user1).exchange(1, 2);
+    await resourceToken.connect(user1).proposeSwap(1, 2);
+    await resourceToken.connect(user2).acceptSwap(1, 2);
 
     expect(await resourceToken.ownerOf(1)).to.equal(user2.address);
     expect(await resourceToken.ownerOf(2)).to.equal(user1.address);
@@ -393,10 +392,8 @@ it("should allow two users with 4 resources each to exchange", async function ()
     }
 
     // User2 authorizes User1 to exchange token 5
-    await resourceToken.connect(user2).approve(user1.address, 5);
-
-    // User1 exchanges token 1 for token 5
-    await resourceToken.connect(user1).exchange(1, 5);
+    await resourceToken.connect(user1).proposeSwap(1, 5);
+    await resourceToken.connect(user2).acceptSwap(1, 5);
 
     // Verify ownership has changed
     expect(await resourceToken.ownerOf(1)).to.equal(user2.address);
@@ -406,16 +403,35 @@ it("should allow two users with 4 resources each to exchange", async function ()
     expect(await resourceToken.resourceCount(user1.address)).to.equal(4);
     expect(await resourceToken.resourceCount(user2.address)).to.equal(4);
 });
-it("should reject an exchange without the other user's authorization", async function () {
+it("should not move anything until the other user accepts", async function () {
     await resourceToken.connect(user1).mintCommon();
     await resourceToken.connect(user2).mintCommon();
+    await resourceToken.connect(user1).proposeSwap(1, 2);
 
-    await expect(
-        resourceToken.connect(user1).exchange(1, 2)
-    ).to.be.revertedWith("Other user has not authorized exchange");
-
-    expect(await resourceToken.ownerOf(1)).to.equal(user1.address);
     expect(await resourceToken.ownerOf(2)).to.equal(user2.address);
+    await expect(resourceToken.connect(owner).acceptSwap(1, 2)).to.be.revertedWith("Not the owner");
+});
+it("should reject approvals and transfers by a third party", async function () {
+    await resourceToken.connect(user2).mintCommon();
+
+    await expect(resourceToken.connect(user2).approve(user1.address, 1)).to.be.revertedWith("Approvals disabled");
+    await expect(resourceToken.connect(user2).setApprovalForAll(user1.address, true)).to.be.revertedWith("Approvals disabled");
+    await expect(resourceToken.connect(user1).transferFrom(user2.address, user1.address, 1)).to.be.reverted;
+});
+it("should reject a swap between different rarities", async function () {
+    for (let i = 0; i < 3; i++) await resourceToken.connect(user1).mintCommon();
+    await resourceToken.connect(user1).fuse(1, 2, 3);
+    await resourceToken.connect(user2).mintCommon();
+
+    await expect(resourceToken.connect(user2).proposeSwap(5, 4)).to.be.revertedWith("Resources must have the same rarity");
+});
+it("should cancel an offer", async function () {
+    await resourceToken.connect(user1).mintCommon();
+    await resourceToken.connect(user2).mintCommon();
+    await resourceToken.connect(user1).proposeSwap(1, 2);
+    await resourceToken.connect(user1).cancelSwap(1);
+
+    await expect(resourceToken.connect(user2).acceptSwap(1, 2)).to.be.revertedWith("No such offer");
 });
 it("should enforce the 5-minute transaction cooldown", async function () {
     await resourceToken.connect(user1).mintCommon();
@@ -456,11 +472,11 @@ it("should prevent an exchange when one user is still on cooldown", async functi
     );
 
     // User2 authorizes User1 to exchange token 3
-    await resourceToken.connect(user2).approve(user1.address, 3);
+    await resourceToken.connect(user1).proposeSwap(1, 3);
 
     // Exchange must fail because User1 is still on cooldown
     await expect(
-        resourceToken.connect(user1).exchange(1, 3)
+        resourceToken.connect(user2).acceptSwap(1, 3)
     ).to.be.revertedWith("Transaction cooldown active");
 
     // Neither resource should have changed ownership
@@ -485,11 +501,11 @@ it("should prevent an exchange when the requested resource is still locked", asy
     await ethers.provider.send("evm_mine", []);
 
     // User2 authorizes User1 to exchange token 1
-    await resourceToken.connect(user2).approve(user1.address, 1);
+    await resourceToken.connect(user1).proposeSwap(2, 1);
 
     // User1 offers token 2 and requests token 1
     await expect(
-        resourceToken.connect(user1).exchange(2, 1)
+        resourceToken.connect(user2).acceptSwap(2, 1)
     ).to.be.revertedWith("Resource is locked");
 
     // Both resources must retain their original ownership
@@ -569,7 +585,7 @@ it("should revert the entire exchange if the second transfer fails", async funct
     await resourceToken.connect(user2).mintCommon();
 
     // User 2 authorizes User 1
-    await resourceToken.connect(user2).approve(user1.address, 2);
+    await resourceToken.connect(user1).proposeSwap(1, 2);
 
     // Give User 2 a recent transaction, starting their cooldown.
     // They transfer a separate token to the owner.
@@ -583,7 +599,7 @@ it("should revert the entire exchange if the second transfer fails", async funct
     // User 1's first transfer can pass, but User 2's return transfer
     // should fail because of their cooldown.
     await expect(
-        resourceToken.connect(user1).exchange(1, 2)
+        resourceToken.connect(user2).acceptSwap(1, 2)
     ).to.be.revertedWith("Transaction cooldown active");
 
     // The entire exchange must have been reverted.

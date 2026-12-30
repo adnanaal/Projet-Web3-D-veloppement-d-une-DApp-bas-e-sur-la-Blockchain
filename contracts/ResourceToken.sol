@@ -91,34 +91,54 @@ function updateResourceMetadata(
         _mintResource(msg.sender, Rarity.Common);
     }
 
-  function exchange(
-    uint256 offeredTokenId,
-    uint256 requestedTokenId
-) external {
-    address otherUser = ownerOf(requestedTokenId);
+    struct SwapOffer {
+        address proposer;
+        uint256 requestedTokenId;
+    }
 
-    require(otherUser != msg.sender, "Cannot exchange with yourself");
+    // offeredTokenId => offer
+    mapping(uint256 => SwapOffer) public swapOffers;
 
-    require(
-        ownerOf(offeredTokenId) == msg.sender,
-        "You do not own the offered resource"
-    );
+    function proposeSwap(uint256 offeredTokenId, uint256 requestedTokenId) external {
+        require(ownerOf(offeredTokenId) == msg.sender, "You do not own the offered resource");
+        require(ownerOf(requestedTokenId) != msg.sender, "Cannot exchange with yourself");
+        require(
+            resources[offeredTokenId].rarity == resources[requestedTokenId].rarity,
+            "Resources must have the same rarity"
+        );
+        swapOffers[offeredTokenId] = SwapOffer(msg.sender, requestedTokenId);
+    }
 
-    require(
-        getApproved(requestedTokenId) == msg.sender ||
-        isApprovedForAll(otherUser, msg.sender),
-        "Other user has not authorized exchange"
-    );
+    function cancelSwap(uint256 offeredTokenId) external {
+        require(ownerOf(offeredTokenId) == msg.sender, "Not the owner");
+        delete swapOffers[offeredTokenId];
+    }
 
-    isExchange = true;
+    // The caller states which token they give, so a changed offer cannot surprise them
+    function acceptSwap(uint256 offeredTokenId, uint256 requestedTokenId) external {
+        SwapOffer memory offer = swapOffers[offeredTokenId];
+        require(
+            offer.proposer != address(0) && offer.requestedTokenId == requestedTokenId,
+            "No such offer"
+        );
+        require(ownerOf(requestedTokenId) == msg.sender, "Not the owner");
 
-    _transfer(msg.sender, otherUser, offeredTokenId);
-    _transfer(otherUser, msg.sender, requestedTokenId);
+        isExchange = true;
+        _transfer(offer.proposer, msg.sender, offeredTokenId);
+        _transfer(msg.sender, offer.proposer, requestedTokenId);
+        isExchange = false;
+    }
 
-    isExchange = false;
-}
+    // Approvals are disabled: nobody can move another user's resource
+    function approve(address, uint256) public pure override {
+        revert("Approvals disabled");
+    }
 
-   function fuse(
+    function setApprovalForAll(address, bool) public pure override {
+        revert("Approvals disabled");
+    }
+
+      function fuse(
     uint256 tokenId1,
     uint256 tokenId2,
     uint256 tokenId3
@@ -229,6 +249,9 @@ function updateResourceMetadata(
     ) internal override returns (address) {
 
         address from = super._update(to, tokenId, auth);
+
+        // Any move or burn cancels the pending offer for this token
+        if (from != address(0)) delete swapOffers[tokenId];
 
         // Restrictions apply only to transfers between different users
         if (from != address(0) && to != address(0) && from != to) {
