@@ -8,7 +8,7 @@ describe("ResourceToken", function () {
 let user1;
 let user2;
 
-    beforeEach(async function () {
+   beforeEach(async function () {
        [owner, user1, user2] = await ethers.getSigners();
 
         const ResourceToken = await ethers.getContractFactory("ResourceToken");
@@ -113,6 +113,58 @@ it("should fuse 3 Common resources into 1 Uncommon resource", async function () 
     // User1 should now own only 1 resource
     expect(await resourceToken.resourceCount(user1.address)).to.equal(1);
 });
+
+it("should preserve the ownership histories of all three resources after fusion", async function () {
+    // Mint three Common resources
+    await resourceToken.connect(user1).mintCommon();
+    await resourceToken.connect(user1).mintCommon();
+    await resourceToken.connect(user1).mintCommon();
+
+    // Give each resource an ownership history:
+    // User1 -> User2 -> User1
+
+    for (let tokenId = 1; tokenId <= 3; tokenId++) {
+
+        // User1 transfers the resource to User2
+        await resourceToken.connect(user1).transferFrom(
+            user1.address,
+            user2.address,
+            tokenId
+        );
+
+        // Wait for the 10-minute acquisition lock
+        await ethers.provider.send("evm_increaseTime", [600]);
+        await ethers.provider.send("evm_mine", []);
+
+        // User2 transfers it back to User1
+        await resourceToken.connect(user2).transferFrom(
+            user2.address,
+            user1.address,
+            tokenId
+        );
+    }
+
+    // Fuse all three resources
+    await resourceToken.connect(user1).fuse(1, 2, 3);
+
+    // The new Uncommon resource should be token 4
+    const newResource = await resourceToken.getResource(4);
+
+    // Each original resource had two previous owners recorded
+    const expectedHistory = [
+        user1.address,
+        user2.address,
+        user1.address,
+        user2.address,
+        user1.address,
+        user2.address
+    ];
+
+    expect(newResource.previousOwners).to.deep.equal(expectedHistory);
+
+    expect(await resourceToken.ownerOf(4)).to.equal(user1.address);
+});
+
 it("should reject fusion if the caller does not own the resources", async function () {
     // User1 receives 3 Common resources
     await resourceToken.connect(user1).mintCommon();
@@ -248,4 +300,237 @@ it("should reject fusion when the same token is used more than once", async func
         resourceToken.connect(user1).fuse(1, 1, 1)
     ).to.be.reverted;
 });
+it("should allow two users to exchange resources", async function () {
+    await resourceToken.connect(user1).mintCommon();
+    await resourceToken.connect(user2).mintCommon();
+
+    // User 2 authorizes User 1 to exchange token 2
+    await resourceToken.connect(user2).approve(user1.address, 2);
+
+    await resourceToken.connect(user1).exchange(1, 2);
+
+    expect(await resourceToken.ownerOf(1)).to.equal(user2.address);
+    expect(await resourceToken.ownerOf(2)).to.equal(user1.address);
+
+    expect(await resourceToken.resourceCount(user1.address)).to.equal(1);
+    expect(await resourceToken.resourceCount(user2.address)).to.equal(1);
+
+    expect(await resourceToken.unlockTime(1)).to.be.greaterThan(0);
+    expect(await resourceToken.unlockTime(2)).to.be.greaterThan(0);
 });
+it("should reject an exchange without the other user's authorization", async function () {
+    await resourceToken.connect(user1).mintCommon();
+    await resourceToken.connect(user2).mintCommon();
+
+    await expect(
+        resourceToken.connect(user1).exchange(1, 2)
+    ).to.be.revertedWith("Other user has not authorized exchange");
+
+    expect(await resourceToken.ownerOf(1)).to.equal(user1.address);
+    expect(await resourceToken.ownerOf(2)).to.equal(user2.address);
+});
+it("should enforce the 5-minute transaction cooldown", async function () {
+    await resourceToken.connect(user1).mintCommon();
+    await resourceToken.connect(user1).mintCommon();
+
+    // First transfer: starts the cooldown
+    await resourceToken.connect(user1).transferFrom(
+        user1.address,
+        user2.address,
+        1
+    );
+
+    // Second transfer: should fail because less than 5 minutes passed
+    await expect(
+        resourceToken.connect(user1).transferFrom(
+            user1.address,
+            user2.address,
+            2
+        )
+    ).to.be.revertedWith("Transaction cooldown active");
+
+    // Token 2 must still belong to User 1
+    expect(await resourceToken.ownerOf(2)).to.equal(user1.address);
+});
+it("should enforce the 10-minute acquisition lock", async function () {
+    await resourceToken.connect(user1).mintCommon();
+
+    // User 1 transfers token 1 to User 2
+    await resourceToken.connect(user1).transferFrom(
+        user1.address,
+        user2.address,
+        1
+    );
+
+    // User 2 tries to transfer it immediately
+    await expect(
+        resourceToken.connect(user2).transferFrom(
+            user2.address,
+            user1.address,
+            1
+        )
+    ).to.be.revertedWith("Resource is locked");
+
+    expect(await resourceToken.ownerOf(1)).to.equal(user2.address);
+});
+it("should allow another transaction after the 5-minute cooldown", async function () {
+    await resourceToken.connect(user1).mintCommon();
+    await resourceToken.connect(user1).mintCommon();
+
+    await resourceToken.connect(user1).transferFrom(
+        user1.address,
+        user2.address,
+        1
+    );
+
+    // Advance blockchain time by 5 minutes
+    await ethers.provider.send("evm_increaseTime", [300]);
+    await ethers.provider.send("evm_mine", []);
+
+    // User 1 can now transfer token 2
+    await resourceToken.connect(user1).transferFrom(
+        user1.address,
+        user2.address,
+        2
+    );
+
+    expect(await resourceToken.ownerOf(2)).to.equal(user2.address);
+});
+it("should allow a resource to be transferred after the 10-minute lock expires", async function () {
+    await resourceToken.connect(user1).mintCommon();
+
+    // User 1 transfers token 1 to User 2
+    await resourceToken.connect(user1).transferFrom(
+        user1.address,
+        user2.address,
+        1
+    );
+
+    // Advance blockchain time by 10 minutes
+    await ethers.provider.send("evm_increaseTime", [600]);
+    await ethers.provider.send("evm_mine", []);
+
+    // User 2 can now transfer the resource back
+    await resourceToken.connect(user2).transferFrom(
+        user2.address,
+        user1.address,
+        1
+    );
+
+    expect(await resourceToken.ownerOf(1)).to.equal(user1.address);
+});
+it("should revert the entire exchange if the second transfer fails", async function () {
+    await resourceToken.connect(user1).mintCommon();
+    await resourceToken.connect(user2).mintCommon();
+
+    // User 2 authorizes User 1
+    await resourceToken.connect(user2).approve(user1.address, 2);
+
+    // Give User 2 a recent transaction, starting their cooldown.
+    // They transfer a separate token to the owner.
+    await resourceToken.connect(user2).mintCommon();
+    await resourceToken.connect(user2).transferFrom(
+        user2.address,
+        owner.address,
+        3
+    );
+
+    // User 1's first transfer can pass, but User 2's return transfer
+    // should fail because of their cooldown.
+    await expect(
+        resourceToken.connect(user1).exchange(1, 2)
+    ).to.be.revertedWith("Transaction cooldown active");
+
+    // The entire exchange must have been reverted.
+    expect(await resourceToken.ownerOf(1)).to.equal(user1.address);
+    expect(await resourceToken.ownerOf(2)).to.equal(user2.address);
+});
+describe("Resource metadata", function () {
+
+    it("should allow the owner to update resource metadata", async function () {
+
+        await resourceToken.mintCommon();
+
+        await resourceToken.updateResourceMetadata(
+            1,
+            "Iron",
+            "Metal",
+            100,
+            "QmExampleHash"
+        );
+
+        const resource = await resourceToken.getResource(1);
+
+        expect(resource.name).to.equal("Iron");
+        expect(resource.resourceType).to.equal("Metal");
+        expect(resource.value).to.equal(100);
+        expect(resource.metadataHash).to.equal("QmExampleHash");
+    });
+it("should prevent non-owners from updating metadata", async function () {
+    await resourceToken.connect(user1).mintCommon();
+
+    await expect(
+        resourceToken.connect(user2).updateResourceMetadata(
+            1,
+            "Gold",
+            "Metal",
+            500,
+            "QmUnauthorizedHash"
+        )
+    ).to.be.revertedWith("Not the owner");
+
+    const resource = await resourceToken.getResource(1);
+
+    expect(resource.name).to.equal("");
+    expect(resource.metadataHash).to.equal("");
+});
+it("should record previous owners and the last transfer date", async function () {
+    await resourceToken.connect(user1).mintCommon();
+
+    await resourceToken.connect(user1).transferFrom(
+        user1.address,
+        user2.address,
+        1
+    );
+
+    const resource = await resourceToken.getResource(1);
+
+    expect(resource.previousOwners).to.deep.equal([user1.address]);
+    expect(resource.lastTransferAt).to.be.greaterThan(0);
+   expect(await resourceToken.ownerOf(1)).to.equal(user2.address);
+});
+it("should return the IPFS URI for resource metadata", async function () {
+    
+    await resourceToken.connect(user1).mintCommon();
+
+ 
+    await resourceToken.connect(user1).updateResourceMetadata(
+        1,
+        "Iron",
+        "Metal",
+        100,
+        "QmExampleHash"
+    );
+
+  
+    const resource = await resourceToken.getResource(1);
+
+    console.log("Stored metadata hash:", resource.metadataHash);
+
+    const uri = await resourceToken.tokenURI(1);
+
+    console.log("Generated token URI:", uri);
+
+    
+    expect(uri).to.equal("ipfs://QmExampleHash");
+});
+
+it("should return an empty URI when metadata has not been set", async function () {
+    await resourceToken.connect(user1).mintCommon();
+
+    expect(await resourceToken.tokenURI(1)).to.equal("");
+});
+
+}); 
+
+}); 
